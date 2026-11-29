@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TripVibe AI — Prototype</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .no-scrollbar::-webkit-scrollbar{display:none}
+  .no-scrollbar{-ms-overflow-style:none;scrollbar-width:none}
+  body{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+  @keyframes popin{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
+  .toast-in{animation:popin .18s ease-out}
+</style>
+</head>
+<body class="bg-slate-950">
+<div id="root" class="flex justify-center items-start min-h-screen bg-slate-950 p-2 sm:p-6 text-slate-100"></div>
+
+<script>
+/* =====================================================================
+   TripVibe AI — self-contained prototype.
+
+   HONESTY NOTICE, which is also rendered in the UI:
+   sentiment scores, review summaries and foot-traffic figures below are
+   HAND-AUTHORED PLACEHOLDERS. No NLP model and no forecaster has been run.
+   The recommender, by contrast, is real: the scoring code in this file is a
+   direct port of src/lib/recommender.js and is the model evaluated in
+   docs/RECOMMENDER.md.
+
+   Images are CSS gradients, not photographs: a hosted page cannot load remote
+   images, and the original prototype's hotlinked URLs fail silently there.
+   ===================================================================== */
+
+/* ---------------------------- catalog ---------------------------- */
+const TAXONOMY = [
+  {id:'Photography',      label:'📸 Photography',      color:'from-pink-500 to-rose-500'},
+  {id:'Cozy Cafes',       label:'☕ Cozy Cafes',        color:'from-amber-500 to-orange-500'},
+  {id:'Hidden Nightlife', label:'🎷 Hidden Nightlife',  color:'from-purple-500 to-indigo-500'},
+  {id:'Art & Culture',    label:'🎭 Art & Culture',     color:'from-cyan-500 to-blue-500'},
+  {id:'Budget Eats',      label:'🌮 Budget Eats',       color:'from-emerald-500 to-teal-500'},
+  {id:'Nature & Views',   label:'🌿 Nature & Views',    color:'from-green-500 to-emerald-600'},
+  {id:'Vintage Shopping', label:'🛍️ Vintage Shopping',  color:'from-fuchsia-500 to-pink-600'},
+];
+
+const CATALOG = [
+  {id:101,title:'Anafiotika Secret Village Alleyways',category:'Nature & Views • Photography',
+   tags:['Photography','Nature & Views','Art & Culture'],rating:4.9,
+   activitySuggestion:'Golden Hour Sunset Walk & Cycladic Architecture Photography',
+   sentimentSummary:'Peaceful atmosphere away from urban noise.',sentimentScore:0.99,
+   crowdPercent:14,durationHours:1.5,priceTier:0,grad:'from-emerald-700 via-teal-800 to-slate-900',glyph:'mountain'},
+  {id:102,title:'Underground Vinyl & Speakeasy Bar',category:'Hidden Nightlife • Jazz',
+   tags:['Hidden Nightlife','Art & Culture'],rating:4.8,
+   activitySuggestion:'Late-night Craft Cocktail Tasting accompanied by Retro Vinyl DJ sets',
+   sentimentSummary:'Noted by local musicians for intimate acoustics.',sentimentScore:0.96,
+   crowdPercent:45,durationHours:2.5,priceTier:2,grad:'from-purple-800 via-indigo-900 to-slate-900',glyph:'music'},
+  {id:103,title:"Roaster's Secret Courtyard Cafe",category:'Cozy Cafes • Specialty Coffee',
+   tags:['Cozy Cafes','Budget Eats'],rating:4.9,
+   activitySuggestion:'Single-Origin Pour Over & Warm Artisanal Pastry Tasting Session',
+   sentimentSummary:'Reviews highlight organic roast aroma and garden seating.',sentimentScore:0.94,
+   crowdPercent:18,durationHours:1,priceTier:1,grad:'from-amber-700 via-orange-900 to-slate-900',glyph:'coffee'},
+  {id:104,title:'Contemporary Roof Sculpture Garden',category:'Art & Culture • Views',
+   tags:['Art & Culture','Photography','Nature & Views'],rating:4.7,
+   activitySuggestion:'Interactive Modern Sculpture Exhibit with 360 Panorama City Views',
+   sentimentSummary:'Visitors note short queues and open-air installations.',sentimentScore:0.97,
+   crowdPercent:25,durationHours:2,priceTier:2,grad:'from-cyan-700 via-blue-900 to-slate-900',glyph:'palette'},
+  {id:105,title:'Monastiraki Vintage Treasures Bazaar',category:'Vintage Shopping • Street Food',
+   tags:['Vintage Shopping','Budget Eats'],rating:4.6,
+   activitySuggestion:'Retro Camera Hunting & Artisanal Greek Souvlaki Tasting',
+   sentimentSummary:'High sentiment for rare finds and local street food.',sentimentScore:0.93,
+   crowdPercent:55,durationHours:2,priceTier:1,grad:'from-fuchsia-800 via-pink-900 to-slate-900',glyph:'bag'},
+];
+
+const PRICE = ['Free Access','€','€€','€€€'];
+/* sentimentScore is a proportion in [0,1] — see the UNITS block in src/lib/catalog.js.
+   This file and catalog.js diverged on exactly this point once already. */
+const pct = p => Math.round(100*p);
+
+/* ------------------------- recommender --------------------------
+   Port of src/lib/recommender.js. Keep the two in step.
+   idf(t) = ln((1+N)/(1+n_t)) + 1        [smooth, sklearn-compatible]
+   s(U,I) = Σ_{t∈U∩I} idf² / (‖U‖·‖I‖)  ∈ [0,1]
+   ----------------------------------------------------------------- */
+function fitIdf(catalog){
+  const N = catalog.length, df = new Map();
+  catalog.forEach(it => new Set(it.tags).forEach(t => df.set(t,(df.get(t)||0)+1)));
+  const idf = new Map();
+  df.forEach((n,t) => idf.set(t, Math.log((1+N)/(1+n)) + 1));
+  return {idf, df, N};
+}
+function norm(tags, idf){
+  let a=0; new Set(tags).forEach(t => {const w=idf.get(t)||0; a+=w*w;}); return Math.sqrt(a);
+}
+function scoreItem(item, U, model){
+  const {idf}=model, itemTags=[...new Set(item.tags)], prof=[...new Set(U)];
+  const pset=new Set(prof), iset=new Set(itemTags);
+  const matched = itemTags.filter(t=>pset.has(t));
+  const missing = prof.filter(t=>!iset.has(t));
+  let dot=0; matched.forEach(t=>{const w=idf.get(t)||0; dot+=w*w;});
+  const d = norm(prof,idf)*norm(itemTags,idf);
+  matched.sort((a,b)=>(idf.get(b)||0)-(idf.get(a)||0));
+  return {score: d<1e-12?0:dot/d, matched, missing};
+}
+function rank(catalog, U, model){
+  const prof=[...new Set(U||[])];
+  if(prof.length===0){
+    return [...catalog].sort((a,b)=>b.rating-a.rating||a.id-b.id)
+      .map(item=>({item,score:0,displayScore:null,matched:[],missing:[],coldStart:true}));
+  }
+  return catalog.map(item=>{
+    const r=scoreItem(item,prof,model);
+    return {item,...r,displayScore:Math.round(100*r.score),coldStart:false};
+  }).sort((a,b)=>b.score-a.score||b.item.rating-a.item.rating||a.item.crowdPercent-b.item.crowdPercent||a.item.id-b.item.id);
+}
+function explain(row){
+  if(row.coldStart) return 'Top rated — toggle your interests to personalise this.';
+  if(!row.matched.length) return null;
+  const shown=row.matched.slice(0,3).join(', ');
+  const rest=row.matched.length-Math.min(3,row.matched.length);
+  return 'Matches your interest in '+shown+(rest>0?' +'+rest+' more':'')+'.';
+}
+/* The formula this project shipped before, kept so the demo can show both. */
+function legacyScore(item,U){
+  const uu=[...new Set(U)]; if(!uu.length) return null;
+  const k=item.tags.filter(t=>uu.includes(t)).length;
+  return Math.min(99,Math.max(70,Math.round((k/uu.length)*40+60)));
+}
+
+/* ----------------------------- icons ----------------------------- */
+const P={
+ sparkles:'M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z M19 15l.9 2.1 2.1.9-2.1.9L19 21l-.9-2.1-2.1-.9 2.1-.9z',
+ compass:'M12 22a10 10 0 100-20 10 10 0 000 20z M16.2 7.8l-2.1 6.3-6.3 2.1 2.1-6.3z',
+ trending:'M22 7l-8.5 8.5-4-4L2 19 M16 7h6v6',
+ plus:'M12 22a10 10 0 100-20 10 10 0 000 20z M12 8v8 M8 12h8',
+ user:'M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2 M12 11a4 4 0 100-8 4 4 0 000 8z',
+ star:'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z',
+ users:'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2 M9 11a4 4 0 100-8 4 4 0 000 8z M23 21v-2a4 4 0 00-3-3.9 M16 3.1a4 4 0 010 7.8',
+ clock:'M12 22a10 10 0 100-20 10 10 0 000 20z M12 6v6l4 2',
+ filter:'M22 3H2l8 9.5V19l4 2v-8.5z',
+ send:'M22 2L11 13 M22 2l-7 20-4-9-9-4z',
+ msg:'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z',
+ bell:'M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 01-3.4 0',
+ pin:'M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0118 0z M12 13a3 3 0 100-6 3 3 0 000 6z',
+ globe:'M12 22a10 10 0 100-20 10 10 0 000 20z M2 12h20 M12 2a15 15 0 010 20 15 15 0 010-20z',
+ check:'M12 22a10 10 0 100-20 10 10 0 000 20z M8 12l3 3 5-6',
+ zap:'M13 2L3 14h8l-1 8 10-12h-8z',
+ bookmark:'M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z',
+ sliders:'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 12h6 M17 16h6',
+ flame:'M12 22c4 0 7-2.7 7-6.5 0-5-5-5.5-4-11.5-3 1-6 4.5-6 8 0-1.5-1-3-2-3.5-.7 1.6-1 3.3-1 5 0 4.4 2.6 8.5 6 8.5z',
+ camera:'M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z M12 17a4 4 0 100-8 4 4 0 000 8z',
+ mountain:'M8 3l4 8 5-5 7 15H1z',
+ music:'M9 18V5l12-2v13 M9 18a3 3 0 11-6 0 3 3 0 016 0z M21 16a3 3 0 11-6 0 3 3 0 016 0z',
+ coffee:'M18 8h1a4 4 0 010 8h-1 M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4z M6 1v3 M10 1v3 M14 1v3',
+ palette:'M12 22a10 10 0 110-20c5 0 9 3.6 9 8 0 2.8-2.2 5-5 5h-2a2 2 0 00-1.4 3.4A2 2 0 0112 22z M7.5 10.5h.01 M12 7.5h.01 M16.5 10.5h.01',
+ bag:'M6 2L3 6v14a2 2 0 002 2h14a2 2 0 002-2V6l-3-4z M3 6h18 M16 10a4 4 0 01-8 0',
+ info:'M12 22a10 10 0 100-20 10 10 0 000 20z M12 16v-4 M12 8h.01',
+ refresh:'M23 4v6h-6 M1 20v-6h6 M3.5 9a9 9 0 0114.9-3.4L23 10 M1 14l4.6 4.4A9 9 0 0020.5 15',
+};
+function ic(name, cls){
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="'+(cls||'w-4 h-4')+'"><path d="'+(P[name]||'')+'"/></svg>';
+}
+
+/* ----------------------------- state ----------------------------- */
+const vibeOf = it =>
+  it.tags.includes('Hidden Nightlife') ? 'nightlife' :
+  (it.tags.includes('Cozy Cafes')||it.tags.includes('Budget Eats')) ? 'food' :
+  it.tags.includes('Art & Culture') ? 'culture' : 'nature';
+
+const toCard = (it, time) => ({
+  id:it.id, title:it.title, category:it.category, time:time||'Flexible',
+  sentimentScore:it.sentimentScore, reviewHighlights:it.sentimentSummary,
+  predictedCrowd:it.crowdPercent, vibe:vibeOf(it), grad:it.grad, glyph:it.glyph, userAdded:!!time===false
+});
+
+const S = {
+  tab:'chat', version:'hiddenGems', vibe:'all', showLegacy:false,
+  interests:['Photography','Cozy Cafes','Hidden Nightlife','Art & Culture'],
+  saved:[], gems:[], generating:false, toast:null, chatInput:'',
+  itinerary:{
+    classic:[ toCard(CATALOG[3],'19:00 - 21:30'), toCard(CATALOG[1],'22:00 - 00:30') ],
+    hiddenGems:[ toCard(CATALOG[1],'21:00 - 23:30'), toCard(CATALOG[2],'10:00 - 11:30') ],
+    crowdOptimized:[ toCard(CATALOG[3],'16:30 - 18:30 (Smart Slot)') ],
+  },
+  chat:[{sender:'ai',text:'Hello Alex! Where are you traveling next? Toggle your interests in "For You" and the ranking updates live.',ts:'10:00 AM'}],
+  settings:{notifications:true,crowdAlerts:true,locationServices:true,currency:'EUR (€)'},
+};
+const MODEL = fitIdf(CATALOG);
+const esc = s => String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const now = () => new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+
+let toastTimer=null;
+function toast(msg){
+  S.toast=msg; render();
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>{S.toast=null;render();},2200);
+}
+
+/* --------------------------- components -------------------------- */
+function photo(item, h){
+  return '<div class="relative '+h+' w-full bg-gradient-to-br '+item.grad+' flex items-center justify-center overflow-hidden">'
+    + '<div class="text-white/15">'+ic(item.glyph,'w-20 h-20')+'</div>'
+    + '<span class="absolute bottom-1 right-2 text-[8px] font-bold uppercase tracking-widest text-white/35">placeholder</span>'
+    + '</div>';
+}
+
+function provenance(text){
+  return '<div class="flex items-start gap-1.5 text-[9px] text-amber-300/80 bg-amber-950/30 border border-amber-500/25 rounded-lg px-2 py-1 font-semibold leading-snug">'
+    + '<span class="shrink-0 mt-px">'+ic('info','w-3 h-3')+'</span><span>'+text+'</span></div>';
+}
+
+function tabChat(){
+  const msgs = S.chat.map(m =>
+    '<div class="flex flex-col '+(m.sender==='user'?'items-end':'items-start')+'">'
+    + '<div class="max-w-[88%] p-4 rounded-3xl text-xs leading-relaxed font-medium '
+    + (m.sender==='user'
+        ? 'bg-gradient-to-r from-fuchsia-600 via-pink-600 to-indigo-600 text-white rounded-br-none shadow-lg'
+        : 'bg-slate-900/90 text-slate-100 border border-indigo-500/30 rounded-bl-none shadow-xl')+'">'
+    + esc(m.text)
+    + (m.hasAction
+        ? '<div class="grid grid-cols-2 gap-2 mt-3 pt-2 border-t border-white/20">'
+          + '<button data-go="recommendations" class="bg-white/20 hover:bg-white/30 text-white py-2 rounded-xl font-bold flex items-center justify-center gap-1 text-[10px]">'+ic('flame','w-3.5 h-3.5')+' View For You</button>'
+          + '<button data-go="itinerary" class="bg-gradient-to-r from-cyan-400 to-fuchsia-500 text-slate-950 font-black py-2 rounded-xl flex items-center justify-center gap-1 text-[10px]">'+ic('compass','w-3.5 h-3.5')+' Itineraries</button>'
+          + '</div>' : '')
+    + '</div><span class="text-[9px] text-slate-400 font-medium mt-1 px-2">'+esc(m.ts)+'</span></div>').join('');
+
+  const prompts = ['Athens: neon bars & live jazz gems','Quiet cafes, low budget','Culture without the queues']
+    .map(p=>'<button data-prompt="'+esc(p)+'" class="text-[10px] font-semibold whitespace-nowrap bg-slate-900/90 hover:bg-slate-800 text-cyan-200 border border-cyan-500/30 px-3 py-1.5 rounded-full shadow-md">✨ '+esc(p)+'</button>').join('');
+
+  return '<div class="flex flex-col h-full justify-between gap-4">'
+    + '<div class="space-y-3">'
+    +   '<div class="bg-gradient-to-r from-indigo-900/60 via-fuchsia-950/40 to-slate-900/80 border border-fuchsia-500/30 p-4 rounded-3xl space-y-2 shadow-xl">'
+    +     '<div class="flex items-center gap-1.5 text-cyan-300 font-bold text-xs uppercase tracking-wider">'+ic('zap','w-4 h-4')+' Conversational Trip Architect</div>'
+    +     '<p class="text-slate-200 text-[11px] leading-relaxed font-medium">Describe a destination or mood. The interest toggles in "For You" drive the real scoring model.</p>'
+    +     provenance('This chat is a <b>scripted simulation</b>. No language model is called. The recommender in "For You" is real code.')
+    +   '</div>'
+    +   '<div class="space-y-3 pt-1">'+msgs
+    +     (S.generating?'<div class="flex items-center gap-2.5 text-xs text-cyan-300 bg-indigo-950/70 p-3.5 rounded-3xl w-fit border border-cyan-400/40">'+ic('refresh','w-4 h-4')+'<span class="font-semibold">Re-ranking catalog…</span></div>':'')
+    +   '</div>'
+    + '</div>'
+    + '<div class="pt-2 space-y-2.5">'
+    +   '<div class="flex gap-2 overflow-x-auto pb-1 no-scrollbar">'+prompts+'</div>'
+    +   '<div class="flex items-center gap-2 bg-slate-900/95 border border-fuchsia-500/40 rounded-3xl p-2 pl-4 shadow-xl focus-within:border-cyan-400">'
+    +     '<input id="chatInput" value="'+esc(S.chatInput)+'" placeholder="Describe your trip vibe…" class="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none font-medium">'
+    +     '<button id="sendBtn" aria-label="Send" class="bg-gradient-to-r from-fuchsia-500 to-indigo-600 p-2.5 rounded-2xl text-white shadow-lg hover:scale-105 transition">'+ic('send')+'</button>'
+    +   '</div>'
+    + '</div></div>';
+}
+
+function tabRecs(){
+  const rows = rank(CATALOG, S.interests, MODEL);
+  const tags = TAXONOMY.map(t=>{
+    const on = S.interests.includes(t.id);
+    return '<button data-tag="'+esc(t.id)+'" aria-pressed="'+on+'" class="text-[10px] font-bold px-3 py-1.5 rounded-full border transition flex items-center gap-1 '
+      + (on?'bg-gradient-to-r '+t.color+' text-white border-transparent shadow-md scale-105':'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-slate-200')+'">'
+      + t.label + (on?ic('check','w-3 h-3'):'') + '</button>';
+  }).join('');
+
+  const cards = rows.map(row=>{
+    const it=row.item, ex=explain(row), leg=legacyScore(it,S.interests);
+    const saved=S.saved.includes(it.id);
+    const scoreBadge = row.coldStart
+      ? '<div class="absolute top-3 left-3 bg-slate-950/90 border border-slate-600 text-slate-300 text-[10px] font-black px-3 py-1 rounded-full">Top rated</div>'
+      : '<div class="absolute top-3 left-3 flex flex-col gap-1">'
+        + '<div class="bg-slate-950/90 border border-fuchsia-400/40 text-fuchsia-300 text-[10px] font-black px-3 py-1 rounded-full flex items-center gap-1">'+ic('sparkles','w-3 h-3')+row.displayScore+'% match</div>'
+        + (S.showLegacy?'<div class="bg-rose-950/90 border border-rose-500/40 text-rose-300 text-[9px] font-bold px-2.5 py-0.5 rounded-full">old formula: '+leg+'%</div>':'')
+        + '</div>';
+
+    return '<div class="bg-slate-900/90 rounded-3xl overflow-hidden border border-fuchsia-500/25 shadow-xl hover:border-cyan-400/60 transition">'
+      + '<div class="relative">'+photo(it,'h-40')+scoreBadge
+      +   '<button data-save="'+it.id+'" aria-label="Save" class="absolute top-3 right-3 p-2 rounded-full border transition '+(saved?'bg-pink-500 text-white border-pink-400':'bg-slate-950/70 text-slate-300 border-slate-700 hover:text-white')+'">'+ic('bookmark')+'</button>'
+      +   '<div class="absolute bottom-2.5 left-3 right-3 flex justify-between items-end gap-2">'
+      +     '<span class="text-[9px] font-bold uppercase tracking-wider text-cyan-300 bg-slate-950/85 px-2 py-0.5 rounded-md border border-cyan-500/30">'+esc(it.category)+'</span>'
+      +     '<span class="text-[10px] font-extrabold text-emerald-300 bg-emerald-950/85 px-2 py-0.5 rounded-full border border-emerald-500/30 whitespace-nowrap">'+it.crowdPercent+'% crowd</span>'
+      +   '</div></div>'
+      + '<div class="p-4 space-y-2.5">'
+      +   '<h3 class="font-extrabold text-sm text-white flex items-start justify-between gap-2">'+esc(it.title)
+      +     '<span class="text-xs text-amber-300 font-bold flex items-center gap-1 shrink-0">'+ic('star','w-3.5 h-3.5')+it.rating+'</span></h3>'
+      +   (ex?'<div class="bg-gradient-to-r from-fuchsia-950/50 to-indigo-950/50 p-2.5 rounded-2xl border border-fuchsia-500/30">'
+      +       '<div class="text-[9px] font-extrabold text-pink-300 uppercase tracking-wider flex items-center gap-1 mb-0.5">'+ic('zap','w-3 h-3')+' Why this is here</div>'
+      +       '<p class="text-[11px] text-slate-100 font-semibold leading-snug">'+esc(ex)+'</p></div>'
+           :'<div class="bg-slate-950/70 p-2.5 rounded-2xl border border-slate-800"><p class="text-[11px] text-slate-400 font-semibold">Matches none of your active interests.</p></div>')
+      +   (row.missing && row.missing.length?'<p class="text-[10px] text-slate-400 font-medium">Does not cover: '+esc(row.missing.join(', '))+'</p>':'')
+      +   '<p class="text-[11px] text-slate-200 font-semibold leading-snug">'+esc(it.activitySuggestion)+'</p>'
+      +   provenance('Sentiment '+pct(it.sentimentScore)+'% and crowd '+it.crowdPercent+'% are <b>placeholders</b>, not model output.')
+      +   '<div class="flex justify-between items-center text-[10px] pt-1">'
+      +     '<span class="text-slate-400 font-medium">'+it.durationHours+'h · '+PRICE[it.priceTier]+'</span>'
+      +     '<button data-add="'+it.id+'" class="bg-gradient-to-r from-cyan-400 to-fuchsia-500 text-slate-950 font-black px-3.5 py-1.5 rounded-xl hover:scale-105 transition shadow-md">+ Add to Itinerary</button>'
+      +   '</div></div></div>';
+  }).join('');
+
+  return '<div class="space-y-4">'
+    + '<div class="bg-gradient-to-r from-indigo-950/80 via-fuchsia-950/60 to-slate-900 border border-fuchsia-500/30 p-4 rounded-3xl space-y-3 shadow-xl">'
+    +   '<div class="flex justify-between items-center"><div class="flex items-center gap-2">'+ic('sparkles','w-5 h-5 text-fuchsia-400')
+    +     '<h2 class="text-sm font-black text-white">AI Recommender Hub</h2></div>'
+    +     '<span class="text-[10px] bg-fuchsia-500/20 text-fuchsia-300 font-extrabold px-2.5 py-0.5 rounded-full border border-fuchsia-500/30">TF-IDF cosine</span></div>'
+    +   '<p class="text-xs text-slate-300 font-medium leading-relaxed">Toggle interests — every score and explanation below is recomputed from the tag vectors.</p>'
+    +   '<div class="space-y-1.5 pt-1"><span class="text-[10px] font-extrabold text-cyan-300 uppercase tracking-wider block">Your interest tags</span>'
+    +     '<div class="flex flex-wrap gap-1.5">'+tags+'</div></div>'
+    +   '<label class="flex items-center justify-between gap-2 pt-2 border-t border-slate-700/60 cursor-pointer">'
+    +     '<span class="text-[10px] font-bold text-rose-300">Compare with the old formula</span>'
+    +     '<span class="relative inline-flex"><input id="legacyToggle" type="checkbox" '+(S.showLegacy?'checked':'')+' class="sr-only peer">'
+    +     '<span class="w-9 h-5 rounded-full bg-slate-800 peer-checked:bg-gradient-to-r peer-checked:from-rose-500 peer-checked:to-pink-600 transition flex items-center p-0.5 peer-checked:justify-end"><span class="w-4 h-4 rounded-full bg-white shadow"></span></span></span></label>'
+    +   (S.showLegacy?'<div class="text-[10px] text-rose-200/90 bg-rose-950/40 border border-rose-500/25 rounded-xl px-2.5 py-1.5 font-medium leading-snug">The old formula clamped every score to 70–99, so an item matching <b>zero</b> interests still read "70% match". Deselect every tag to see the cold-start path.</div>':'')
+    + '</div>'
+    + '<div class="flex justify-between items-center px-1">'
+    +   '<span class="text-[11px] font-extrabold text-slate-300 uppercase tracking-widest flex items-center gap-1.5">'+ic('flame','w-4 h-4 text-pink-400')+' Ranked ('+rows.length+')</span>'
+    +   '<span class="text-[10px] text-cyan-300 font-bold">'+(S.interests.length?'Sorted by match':'Cold start: by rating')+'</span></div>'
+    + '<div class="space-y-3.5">'+cards+'</div></div>';
+}
+
+function tabItinerary(){
+  const list = S.itinerary[S.version].filter(s=>S.vibe==='all'||s.vibe===S.vibe);
+  const vibes = ['All','Culture','Nightlife','Food','Nature'].map(v=>{
+    const on = S.vibe===v.toLowerCase();
+    return '<button data-vibe="'+v.toLowerCase()+'" class="px-3.5 py-1.5 rounded-full text-[10px] font-bold whitespace-nowrap '
+      +(on?'bg-gradient-to-r from-fuchsia-500 to-pink-500 text-white shadow-lg':'bg-slate-950/80 text-slate-300 border border-slate-800 hover:text-white')+'">'+v+'</button>';
+  }).join('');
+  const modes = [['classic','Classic'],['hiddenGems','Hidden Gems'],['crowdOptimized','Low Crowd']].map(([k,l])=>
+    '<button data-version="'+k+'" class="py-2 rounded-xl text-[11px] font-bold transition '
+    +(S.version===k?'bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white shadow-md':'text-slate-400 hover:text-white')+'">'+l+'</button>').join('');
+
+  const cards = list.length ? list.map((s,i)=>
+    '<div class="bg-slate-900/90 rounded-3xl overflow-hidden border border-fuchsia-500/25 shadow-xl">'
+    + '<div class="relative">'+photo(s,'h-32')
+    +   '<div class="absolute top-3 left-3 bg-slate-950/90 text-cyan-300 text-[10px] font-extrabold px-3 py-1 rounded-full flex items-center gap-1 border border-cyan-400/30">'+ic('clock','w-3 h-3')+esc(s.time)+'</div>'
+    +   '<div class="absolute top-3 right-3 bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 text-[10px] font-black px-3 py-1 rounded-full">'+pct(s.sentimentScore)+'%</div>'
+    +   (s.added?'<div class="absolute bottom-2 left-3 bg-cyan-400 text-slate-950 text-[9px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider">added by you</div>':'')
+    + '</div>'
+    + '<div class="p-4 space-y-2.5">'
+    +   '<div><h3 class="font-extrabold text-sm text-white">'+esc(s.title)+'</h3>'
+    +     '<span class="text-[10px] font-extrabold text-pink-400 bg-pink-500/10 border border-pink-500/20 px-2.5 py-0.5 rounded-full inline-block mt-1">'+esc(s.category)+'</span></div>'
+    +   '<div class="bg-slate-950/80 p-2.5 rounded-2xl border border-slate-800 text-[11px] text-slate-200 font-medium">'+esc(s.reviewHighlights)+'</div>'
+    +   '<div class="flex justify-between items-center text-[11px] pt-2 border-t border-slate-800">'
+    +     '<span class="text-slate-400 font-medium flex items-center gap-1">'+ic('users','w-3.5 h-3.5 text-cyan-400')+' Predicted traffic</span>'
+    +     '<span class="font-bold px-3 py-0.5 rounded-full text-[10px] '+(s.predictedCrowd>70?'bg-rose-500/20 text-rose-300 border border-rose-500/30':'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30')+'">'+s.predictedCrowd+'%</span></div>'
+    +   '<div class="flex justify-end"><button data-remove="'+i+'" class="text-[10px] font-bold text-slate-400 hover:text-rose-300">Remove</button></div>'
+    + '</div></div>').join('')
+    : '<div class="bg-slate-900/70 border border-dashed border-slate-700 rounded-3xl p-8 text-center space-y-2">'
+      + '<div class="flex justify-center text-slate-600">'+ic('compass','w-10 h-10')+'</div>'
+      + '<p class="text-xs font-bold text-slate-300">Nothing in this mode matches the “'+esc(S.vibe)+'” filter.</p>'
+      + '<p class="text-[11px] text-slate-500 font-medium">Pick another vibe, switch mode, or add a spot from For You.</p>'
+      + '<button data-vibe="all" class="mt-1 text-[10px] font-bold text-cyan-300 hover:underline">Clear filter</button></div>';
+
+  return '<div class="space-y-4">'
+    + '<div class="bg-slate-900/80 p-3.5 rounded-3xl border border-indigo-500/30 space-y-2 shadow-xl">'
+    +   '<div class="flex justify-between items-center text-[11px]"><span class="flex items-center gap-1.5 font-bold text-cyan-300">'+ic('filter','w-3.5 h-3.5')+' Vibe filter</span>'
+    +     '<span class="text-fuchsia-400 text-[10px] font-extrabold bg-fuchsia-500/10 px-2 py-0.5 rounded-full border border-fuchsia-500/20">'+S.itinerary[S.version].length+' stops</span></div>'
+    +   '<div class="flex gap-2 overflow-x-auto pb-0.5 no-scrollbar">'+vibes+'</div></div>'
+    + '<div class="space-y-1.5"><label class="text-[10px] font-extrabold text-cyan-300 uppercase tracking-widest pl-1">Itinerary mode</label>'
+    +   '<div class="grid grid-cols-3 gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">'+modes+'</div></div>'
+    + '<div class="space-y-3.5">'+cards+'</div></div>';
+}
+
+function tabForecast(){
+  const bars=[{h:'10:00',l:40},{h:'12:00',l:85},{h:'14:00',l:95},{h:'16:00',l:30},{h:'18:00',l:20},{h:'20:00',l:60}];
+  const cls=l=>l>=80?'from-rose-600 to-pink-500':l>=50?'from-indigo-600 to-fuchsia-500':'from-emerald-500 to-cyan-400';
+  return '<div class="space-y-4">'
+    + '<div class="bg-slate-900/90 p-4 rounded-3xl border border-cyan-500/30 space-y-3.5 shadow-xl">'
+    +   '<div class="flex items-center gap-2 text-sm font-black text-white">'+ic('trending','w-4 h-4 text-cyan-400')+' Hourly Foot-Traffic</div>'
+    +   provenance('These six values are <b>hardcoded literals</b>, not a forecast. No model has been trained. Replace with real hourly data before claiming prediction.')
+    +   '<div class="flex justify-between text-[11px]"><span class="text-slate-400 font-medium">Acropolis landmark</span><span class="text-cyan-300 font-extrabold">Quietest: 18:00</span></div>'
+    +   '<div class="h-40 bg-slate-950 rounded-2xl p-3.5 flex items-end justify-between gap-2 border border-slate-800">'
+    +     bars.map(b=>'<div class="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">'
+    +       '<span class="text-[9px] font-bold text-slate-300">'+b.l+'%</span>'
+    +       '<div style="height:'+b.l+'%" class="w-full rounded-t-lg bg-gradient-to-t '+cls(b.l)+'"></div>'
+    +       '<span class="text-[9px] font-semibold text-slate-400">'+b.h+'</span></div>').join('')
+    +   '</div></div>'
+    + '<div class="bg-gradient-to-r from-emerald-950/50 via-slate-900 to-indigo-950/40 border border-emerald-500/40 p-4 rounded-3xl flex items-start gap-3 shadow-xl">'
+    +   '<span class="text-emerald-400 shrink-0 mt-0.5">'+ic('check','w-5 h-5')+'</span>'
+    +   '<div class="text-xs space-y-1"><span class="font-extrabold text-emerald-300">Schedule insight</span>'
+    +     '<p class="text-slate-200 text-[11px] leading-relaxed font-medium">The lowest value in the series above is 18:00 at 20%. This is arithmetic over placeholder numbers, not a saving the system has measured.</p></div></div></div>';
+}
+
+function tabAdd(){
+  const pending = S.gems.length
+    ? '<div class="space-y-2 pt-1"><span class="text-[10px] font-extrabold text-cyan-300 uppercase tracking-wider">Your submissions ('+S.gems.length+')</span>'
+      + S.gems.map(g=>'<div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 space-y-1">'
+        + '<div class="flex justify-between items-start gap-2"><span class="text-xs font-bold text-white">'+esc(g.name)+'</span>'
+        + '<span class="text-[9px] font-black uppercase tracking-wider text-amber-300 bg-amber-950/50 border border-amber-500/30 px-2 py-0.5 rounded-full whitespace-nowrap">pending</span></div>'
+        + (g.tags?'<div class="flex flex-wrap gap-1">'+g.tags.split(',').map(t=>t.trim()).filter(Boolean).map(t=>'<span class="text-[9px] font-bold text-fuchsia-300 bg-fuchsia-500/10 border border-fuchsia-500/25 px-2 py-0.5 rounded-full">'+esc(t)+'</span>').join('')+'</div>':'')
+        + '<p class="text-[10px] text-slate-500 font-medium">Stored in this browser session only — there is no backend to send it to.</p></div>').join('')
+      + '</div>'
+    : '';
+  return '<div class="bg-slate-900/90 p-4 rounded-3xl border border-pink-500/30 space-y-3.5 shadow-xl">'
+    + '<div class="flex items-center gap-2 text-sm font-black text-white">'+ic('plus','w-4 h-4 text-pink-400')+' Contribute a Hidden Gem</div>'
+    + provenance('Submissions stay in memory. <b>No NLP verification runs.</b> The original build discarded this form\'s input entirely.')
+    + '<div class="space-y-3 pt-1 text-xs">'
+    +   '<div><label for="gemName" class="block text-slate-300 mb-1 font-semibold">Spot name</label>'
+    +     '<input id="gemName" placeholder="e.g. Secret Rooftop Corner" class="w-full bg-slate-950 border border-slate-800 rounded-2xl p-3 text-white placeholder-slate-500 focus:outline-none focus:border-fuchsia-500 font-medium"></div>'
+    +   '<div><label for="gemTags" class="block text-slate-300 mb-1 font-semibold">Vibe tags (comma separated)</label>'
+    +     '<input id="gemTags" placeholder="Cozy Cafes, Hidden Nightlife" class="w-full bg-slate-950 border border-slate-800 rounded-2xl p-3 text-white placeholder-slate-500 focus:outline-none focus:border-fuchsia-500 font-medium"></div>'
+    +   '<div><span class="block text-slate-300 mb-1 font-semibold">Photo</span>'
+    +     '<div class="border border-dashed border-fuchsia-500/40 bg-slate-950/80 p-5 rounded-2xl flex flex-col items-center justify-center text-slate-400 gap-1.5">'
+    +       '<span class="text-fuchsia-400">'+ic('camera','w-6 h-6')+'</span><span class="text-[11px] font-semibold text-slate-400">Upload not implemented</span></div></div>'
+    +   '<button id="gemSubmit" class="w-full bg-gradient-to-r from-fuchsia-500 via-pink-500 to-indigo-600 text-white py-3 rounded-2xl font-black shadow-lg text-xs uppercase tracking-wider mt-2">Submit</button>'
+    + '</div>'+pending+'</div>';
+}
+
+function tabProfile(){
+  const chips = S.interests.length
+    ? S.interests.map(i=>'<span class="bg-fuchsia-500/15 border border-fuchsia-500/30 text-fuchsia-300 px-3 py-1 rounded-full text-[10px] font-bold">'+esc(i)+'</span>').join('')
+    : '<span class="text-[11px] text-slate-500 font-medium">No active interests — recommendations fall back to ratings.</span>';
+  const row=(key,label,icon,color)=>'<div class="p-3.5 flex justify-between items-center">'
+    + '<span class="flex items-center gap-2 text-slate-200">'+ic(icon,'w-4 h-4 '+color)+' '+label+'</span>'
+    + '<button data-setting="'+key+'" role="switch" aria-checked="'+S.settings[key]+'" class="w-9 h-5 rounded-full transition p-0.5 flex items-center '
+    + (S.settings[key]?'bg-gradient-to-r from-fuchsia-500 to-indigo-600 justify-end':'bg-slate-800 justify-start')+'"><span class="w-4 h-4 rounded-full bg-white shadow-md"></span></button></div>';
+
+  return '<div class="space-y-4">'
+    + '<div class="bg-slate-900/90 p-4 rounded-3xl border border-fuchsia-500/30 flex items-center gap-3.5 shadow-xl">'
+    +   '<div class="w-12 h-12 p-0.5 rounded-full bg-gradient-to-tr from-cyan-400 via-fuchsia-500 to-pink-500">'
+    +     '<div class="w-full h-full rounded-full bg-slate-950 flex items-center justify-center text-white font-black">AM</div></div>'
+    +   '<div><h2 class="font-extrabold text-sm text-white">Alex Miller</h2>'
+    +     '<p class="text-xs text-cyan-300 font-semibold">'+S.gems.length+' gems submitted · '+S.saved.length+' saved</p></div></div>'
+    + '<div class="bg-slate-900/90 p-4 rounded-3xl border border-indigo-500/30 space-y-2.5 shadow-xl">'
+    +   '<div class="flex justify-between items-center"><h3 class="text-xs font-black text-cyan-300 uppercase tracking-widest">Active interest tags</h3>'
+    +     '<button data-go="recommendations" class="text-[10px] text-pink-400 font-bold hover:underline flex items-center gap-0.5">Edit '+ic('sliders','w-3 h-3')+'</button></div>'
+    +   '<div class="flex flex-wrap gap-1.5 pt-1">'+chips+'</div></div>'
+    + '<div class="bg-slate-900/90 rounded-3xl border border-slate-800 divide-y divide-slate-800/80 shadow-xl overflow-hidden text-xs font-medium">'
+    +   row('notifications','Push Notifications','bell','text-cyan-400')
+    +   row('crowdAlerts','Crowd Alerts','users','text-pink-400')
+    +   row('locationServices','Location Services','pin','text-emerald-400')
+    +   '<div class="p-3.5 flex justify-between items-center"><span class="flex items-center gap-2 text-slate-200">'+ic('globe','w-4 h-4 text-cyan-400')+' Currency</span>'
+    +     '<span class="text-cyan-300 font-bold">'+S.settings.currency+'</span></div></div>'
+    + '<p class="text-[10px] text-slate-500 font-medium px-1 leading-relaxed">Toggles affect this session only. No notification, location or alert system is connected.</p></div>';
+}
+
+/* ----------------------------- shell ----------------------------- */
+const NAV=[['chat','AI Chat','msg'],['recommendations','For You','flame'],['itinerary','Itinerary','compass'],
+           ['forecast','Crowds','trending'],['addSpot','Add Gem','plus'],['profile','Profile','user']];
+
+function render(){
+  const body = S.tab==='chat'?tabChat():S.tab==='recommendations'?tabRecs():S.tab==='itinerary'?tabItinerary()
+             : S.tab==='forecast'?tabForecast():S.tab==='addSpot'?tabAdd():tabProfile();
+  document.getElementById('root').innerHTML =
+    '<div class="w-full max-w-md bg-gradient-to-b from-indigo-950 via-slate-950 to-slate-900 rounded-[44px] shadow-[0_0_50px_rgba(168,85,247,0.3)] border-[5px] border-slate-800/90 h-[860px] flex flex-col overflow-hidden relative">'
+    + (S.toast?'<div role="status" class="toast-in absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-white text-xs font-bold px-4 py-2 rounded-full shadow-2xl flex items-center gap-2 border border-fuchsia-400/40">'+ic('sparkles','w-3.5 h-3.5')+esc(S.toast)+'</div>':'')
+    + '<header class="px-5 py-3.5 bg-slate-950/80 border-b border-fuchsia-500/20 flex justify-between items-center z-20 shadow-lg shrink-0">'
+    +   '<div class="flex items-center gap-2.5">'
+    +     '<div class="w-9 h-9 rounded-2xl bg-gradient-to-tr from-fuchsia-500 via-pink-500 to-cyan-400 flex items-center justify-center text-white">'+ic('sparkles','w-5 h-5')+'</div>'
+    +     '<div><h1 class="text-lg font-black tracking-tight bg-gradient-to-r from-cyan-300 via-fuchsia-400 to-pink-400 bg-clip-text text-transparent">TripVibe AI</h1>'
+    +       '<p class="text-[10px] font-semibold text-cyan-300/80 flex items-center gap-1">'+ic('pin','w-2.5 h-2.5')+' Athens · Prototype</p></div></div>'
+    +   '<div class="flex items-center gap-1.5 bg-amber-500/15 border border-amber-400/40 text-amber-300 px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider">Demo data</div>'
+    + '</header>'
+    + '<main class="flex-1 overflow-y-auto p-4 pb-24 no-scrollbar">'+body+'</main>'
+    + '<nav class="absolute bottom-0 inset-x-0 bg-slate-950/95 border-t border-fuchsia-500/20 p-2 flex justify-around items-center z-30">'
+    +   NAV.map(([k,l,i])=>'<button data-go="'+k+'" aria-current="'+(S.tab===k)+'" class="flex flex-col items-center gap-1 text-[9px] font-bold px-2 py-1 transition '
+    +     (S.tab===k?'text-fuchsia-400 scale-110':'text-slate-400 hover:text-slate-200')+'">'+ic(i)+' '+l+'</button>').join('')
+    + '</nav></div>';
+}
+
+/* --------------------------- interaction ------------------------- */
+function send(text){
+  const q=(text||S.chatInput||'').trim(); if(!q) return;
+  S.chat.push({sender:'user',text:q,ts:now()}); S.chatInput=''; S.generating=true; render();
+  setTimeout(()=>{
+    const top=rank(CATALOG,S.interests,MODEL)[0];
+    S.generating=false;
+    S.chat.push({sender:'ai',hasAction:true,ts:now(),
+      text:'Simulated response. Your top match right now is "'+top.item.title+'" at '+(top.displayScore===null?'top rating':top.displayScore+'%')+'. That number comes from the real scoring model, not from this message.'});
+    render();
+  },900);
+}
+
+document.addEventListener('click',e=>{
+  const t=e.target.closest('[data-go],[data-tag],[data-save],[data-add],[data-vibe],[data-version],[data-setting],[data-prompt],[data-remove],#sendBtn,#gemSubmit');
+  if(!t) return;
+  const d=t.dataset;
+  if(t.id==='sendBtn'){ const el=document.getElementById('chatInput'); S.chatInput=el?el.value:''; send(); return; }
+  if(t.id==='gemSubmit'){
+    const n=document.getElementById('gemName'), g=document.getElementById('gemTags');
+    if(!n||!n.value.trim()){ toast('Give the spot a name first'); return; }
+    S.gems.push({name:n.value.trim(),tags:g?g.value:''}); toast('Saved to this session'); render(); return;
+  }
+  if(d.go){ S.tab=d.go; render(); return; }
+  if(d.prompt){ send(d.prompt); return; }
+  if(d.tag){ S.interests = S.interests.includes(d.tag) ? S.interests.filter(x=>x!==d.tag) : S.interests.concat(d.tag); render(); return; }
+  if(d.save){ const id=+d.save; const had=S.saved.includes(id);
+    S.saved = had ? S.saved.filter(x=>x!==id) : S.saved.concat(id);
+    toast(had?'Removed from saved':'Saved'); render(); return; }
+  if(d.add){
+    const it=CATALOG.find(x=>x.id===+d.add);
+    if(S.itinerary[S.version].some(s=>s.id===it.id)){ toast('Already in this itinerary'); return; }
+    const card=toCard(it,'Flexible'); card.added=true;
+    S.itinerary[S.version].push(card);
+    S.vibe='all'; S.tab='itinerary'; toast('Added to '+S.version); render(); return;
+  }
+  if(d.remove!==undefined){ S.itinerary[S.version].splice(+d.remove,1); toast('Removed'); render(); return; }
+  if(d.vibe){ S.vibe=d.vibe; render(); return; }
+  if(d.version){ S.version=d.version; render(); return; }
+  if(d.setting){ S.settings[d.setting]=!S.settings[d.setting]; render(); return; }
+});
+
+document.addEventListener('change',e=>{
+  if(e.target.id==='legacyToggle'){ S.showLegacy=e.target.checked; render(); }
+});
+document.addEventListener('keydown',e=>{
+  if(e.target.id==='chatInput' && e.key==='Enter'){ S.chatInput=e.target.value; send(); }
+});
+document.addEventListener('input',e=>{ if(e.target.id==='chatInput') S.chatInput=e.target.value; });
+
+render();
+</script>
+</body>
+</html>
