@@ -26,7 +26,7 @@
  * These are the motivation for the text-embedding extension in docs/RECOMMENDER.md,
  * not noise to be tuned away.
  *
- * LIMITATION, stated plainly: 4 personas x 5 items = 20 judgments. This is far
+ * LIMITATION, stated plainly: 4 personas x 12 items = 48 judgments. This is far
  * too small to support a statistical claim. What the harness establishes is
  * (a) that the apparatus is correct and reproducible, and (b) the direction and
  * rough magnitude of the difference between the scoring rules. Any sentence in
@@ -70,6 +70,13 @@ export const QRELS = {
     105: 2, // "Retro Camera Hunting" + Budget Eats at €; 55% crowd is the only drawback
     103: 1, // cheap and very quiet, but nothing visual to shoot
     102: 0, // nightlife, €€, serves none of the three interests
+    106: 0, // jazz cellar, €€, a night room rather than a place to shoot
+    107: 1, // architecture is discussed, but it is a paid €€ class, not a photo walk
+    108: 1, // cheap and very quiet, but a reading room with nothing to photograph
+    109: 1, // cheap food, yet a standing counter at 48% crowd is not a calm shoot
+    110: 3, // free dawn path, photography and a panorama, 16% crowd
+    111: 0, // a record shop; not landscape, not budget food
+    112: 2, // courtyard you can photograph, € and 20% crowd, but no landscape
   },
   night_music: {
     102: 3, // speakeasy + vinyl DJ sets + jazz: the persona's core item
@@ -77,6 +84,13 @@ export const QRELS = {
     101: 1, // carries Art & Culture, but it is a daytime sunset walk
     103: 0, // 1h daytime cafe
     105: 0, // daytime street-food bazaar
+    106: 3, // late live jazz in a small room: the persona's core night out
+    107: 1, // culture content, but a daytime class with no music
+    108: 0, // daytime cafe
+    109: 0, // daytime street food
+    110: 0, // a dawn hike, no evening programme and no art
+    111: 2, // records and a listening corner, but a shop rather than a late venue
+    112: 2, // a real gallery, though it closes before the night out
   },
   quiet_cafe: {
     103: 3, // cozy cafe, €, 18% crowd: exactly the persona
@@ -84,6 +98,13 @@ export const QRELS = {
     101: 1, // free and peaceful per its summary, but it is not a cafe
     104: 0, // €€, no food offering
     102: 0, // €€ late-night bar
+    106: 0, // a jazz bar, not a place to sit with coffee
+    107: 0, // a paid class, no food
+    108: 3, // quiet reading-room cafe, €, 12% crowd
+    109: 1, // € souvlaki, but you cannot sit and the counter runs at 48%
+    110: 1, // free and empty at dawn, but it is a path, not a cafe
+    111: 0, // a shop aisle, not a cafe
+    112: 0, // a gallery, no food
   },
   culture_lowcrowd: {
     104: 3, // art + nature + views at 25%, summary notes short queues
@@ -91,6 +112,13 @@ export const QRELS = {
     102: 1, // Art & Culture tag, but 45% crowd and a nightlife context
     103: 0, // quiet, but no culture or nature content
     105: 0, // 55% crowd and no culture content
+    106: 1, // a music room can count as culture, but 40% crowd and no views
+    107: 2, // a small history class at 22% crowd; culture, not a place to wander
+    108: 0, // quiet, but no culture or nature content
+    109: 0, // street food at 48%, no culture
+    110: 2, // a clear view at 16% crowd, with no museum or art content
+    111: 1, // cultural retail in a cramped aisle at 35%
+    112: 3, // courtyard gallery, short queues, 20% crowd
   },
 };
 

@@ -13,7 +13,7 @@ catalog of items $I_1 \dots I_N$, each annotated with a tag set, produce a
 ranking and a per-item match score that the user can interpret.
 
 Both $U$ and each $I$ are represented as binary indicator vectors over a
-controlled vocabulary of $|T| = 7$ tags (`src/lib/catalog.js`,
+controlled vocabulary of $|T| = 9$ tags (`src/lib/catalog.js`,
 `INTEREST_TAXONOMY`). This is content-based filtering: no collaborative signal
 is used, because the system has no interaction history.
 
@@ -30,13 +30,14 @@ unclamped expression is 60, so `Math.max(70, ·)` guarantees every item displays
 at least 70%. Measured on the catalog with the app's default profile
 `[Photography, Cozy Cafes, Hidden Nightlife, Art & Culture]`:
 
-| | displayed range | distinct values (of 5) |
+| | displayed range | distinct values (of 12) |
 |---|---|---|
 | legacy | 70–80 | **2** |
-| this work | 0–68 | **4** |
+| this work | 0–69 | **8** |
 
-Item 105 (*Monastiraki Vintage Treasures Bazaar*) shares **zero** tags with that
-profile and was displayed to the user as **70% Match For You**. That is not a
+Items 105, 109, and 111 share **zero** tags with that profile. Item 105
+(*Monastiraki Vintage Treasures Bazaar*) was displayed to the user as **70%
+Match For You**. That is not a
 calibration issue; it is a false statement rendered in the product UI next to
 the words "Match For You".
 
@@ -51,8 +52,8 @@ items they do not concern.
 denominator and an affine offset, $s_{\text{legacy}}$ is a monotone function of
 $|U \cap I|$. There is therefore no normalisation by $|I|$ (tag-rich items are
 structurally favoured) and no frequency weighting (a match on `Art & Culture`,
-carried by 3 of 5 items, counts exactly as much as a match on
-`Hidden Nightlife`, carried by 1).
+carried by 5 of 12 items, counts exactly as much as a match on
+`Learning`, carried by 1).
 
 **Defect 4 — the ranking is not a function of the data alone.** With no tiebreak
 and a stable sort, tied items retain catalog insertion order. See §5.
@@ -74,17 +75,19 @@ $\ln(N/n_t)$ because the latter yields $idf(t)=0$ for a tag carried by every
 item, making $\lVert I \rVert = 0$ and the cosine undefined; the smoothed form
 keeps $idf(t)\ge 1$. Both are evaluated in §5 (`tfidf-raw`, `tfidf-smooth`).
 
-Fitted weights on the current catalog ($N=5$):
+Fitted weights on the current catalog ($N=12$):
 
 | tag | $n_t$ | $idf(t)$ |
 |---|---|---|
-| Hidden Nightlife | 1 | 2.0986 |
-| Cozy Cafes | 1 | 2.0986 |
-| Vintage Shopping | 1 | 2.0986 |
-| Photography | 2 | 1.6931 |
-| Nature & Views | 2 | 1.6931 |
-| Budget Eats | 2 | 1.6931 |
-| Art & Culture | 3 | 1.4055 |
+| Learning | 1 | 2.8718 |
+| Cozy Cafes | 2 | 2.4663 |
+| Hidden Nightlife | 2 | 2.4663 |
+| Vintage Shopping | 2 | 2.4663 |
+| Music & Concerts | 2 | 2.4663 |
+| Nature & Views | 3 | 2.1787 |
+| Photography | 4 | 1.9555 |
+| Budget Eats | 4 | 1.9555 |
+| Art & Culture | 5 | 1.7732 |
 
 The displayed score is $\operatorname{round}(100\,s)$ with **no floor**. Ties are
 broken explicitly by rating, then lower predicted crowd, then id, so the output
@@ -104,7 +107,7 @@ as such. Populating `reviewCount` from the real data source activates it.
 
 ## 4. Evaluation protocol
 
-$4$ personas $\times\ 5$ items $=20$ graded relevance judgments
+$4$ personas $\times\ 12$ items $=48$ graded relevance judgments
 (`eval/qrels.js`), on the TREC scale $0$–$3$.
 
 **The labels are independent of the model's input.** They were assigned by
@@ -134,40 +137,36 @@ $k=3$, relevance threshold $2$, seed $42$:
 
 | system | NDCG@3 | P@3 | MAP |
 |---|---|---|---|
-| random | 0.5266 | 0.4494 | 0.6267 |
-| popularity | 0.6048 | 0.3333 | 0.5792 |
-| legacy | 0.9690 | 0.6667 | 0.9375 |
-| jaccard | 0.9690 | 0.6667 | 0.9375 |
-| tfidf-raw | 0.9690 | 0.6667 | 0.9375 |
-| **tfidf-smooth** | **0.9690** | **0.6667** | **0.9375** |
+| random | 0.3362 | 0.3743 | 0.4943 |
+| popularity | 0.4653 | 0.3333 | 0.5003 |
+| legacy | 0.9319 | 0.9167 | 0.8824 |
+| jaccard | 0.9471 | 0.9167 | 0.8796 |
+| tfidf-raw | 0.9471 | 0.9167 | 0.9029 |
+| **tfidf-smooth** | **0.9471** | **0.9167** | **0.8962** |
 
 ### 5.1 Negative result, reported as such
 
-**The idf weighting produces no ranking improvement on this catalog.** All four
-scoring rules return *identical permutations* for all four personas, at every
-$k$ from 1 to 5. The gain over `random` (+84%) and `popularity` (+60%) shows the
-evaluation has discriminative power, so the tie between the scoring rules is a
-real finding and not a broken harness.
+On the earlier 5-item catalog the scoring rules tied. That tie is gone after the catalog grew, and what remains is a small gap rather than a result you can generalise.
 
-The explanation is catalog size. With $N=5$ and a 7-tag vocabulary the items are
-almost disjoint in tag space, so the intersection count and the idf-weighted
-cosine agree on order. The weighting can only matter when items share tags and
-tag frequencies genuinely vary. **Any claim that this model ranks more
-accurately than the previous one is unsupported by this experiment and must not
-appear in the report.**
+These figures were remeasured after the catalog grew from 5 items to 12.
+`tfidf-smooth` is 1.6% above `legacy` on mean NDCG@3. The personas do not move
+together: `night_music` goes from 0.8618 to 1.0000, and `quiet_cafe` goes from
+1.0000 to 0.9226. Jaccard matches the TF-IDF NDCG and is slightly worse on MAP
+(0.8796 against legacy 0.8824). **A claim that this model ranks more accurately
+in general is still unsupported.** $N=12$ and 48 judgments are not a sample.
 
 ### 5.2 What the method does measurably improve
 
 **(a) Score truthfulness** — §2, Defect 1. Displayed values go from 2 distinct
-of 5 to 4 of 5, and the zero-match item from a false 70% to a correct 0%.
+of 12 to 8 of 12, and each zero-match item from a false 70% to a correct 0%.
 
 **(b) Determinism** — 4 000 permutations of the catalog *array* (data identical,
 only insertion order changed):
 
 | system | mean NDCG@3 | sd | range |
 |---|---|---|---|
-| legacy | 0.9582 | **0.0226** | 0.9271 – 0.9930 |
-| tfidf | 0.9690 | **0.0000** | 0.9690 – 0.9690 |
+| legacy | 0.8959 | **0.0382** | 0.8184 – 1.0000 |
+| tfidf | 0.9471 | **0.0000** | 0.9471 – 0.9471 |
 
 The previous ranking quality was partly a function of the order the catalog
 happened to be typed in. Appending an item or reformatting the file could change
@@ -181,7 +180,7 @@ discarded it, so the "Explainable AI" claim in the report had no implementation.
 
 ## 6. Limitations
 
-1. **$N=5$, 20 judgments.** Too small for any statistical claim. No confidence
+1. **$N=12$, 48 judgments.** Too small for any statistical claim. No confidence
    intervals are reported because none would be meaningful. The first priority
    is catalog size, not model sophistication.
 2. **Single annotator, no inter-annotator agreement.** A second annotator and a
@@ -200,7 +199,7 @@ discarded it, so the "Explainable AI" claim in the report had no implementation.
 
 ## 7. Next steps, in order of value per unit of effort
 
-1. **Grow the catalog.** Nothing in §5 can be improved while $N=5$. Target
+1. **Grow the catalog.** §5 still cannot support a statistical claim at $N=12$. Target
    $N\ge 100$ with real items before touching the model again.
 2. **Replace placeholder sentiment with one offline pass.** Run a pretrained
    sentiment classifier over a real public review corpus once, locally, and

@@ -35,10 +35,12 @@ import {
   Sparkles, Compass, TrendingUp, PlusCircle, User, Star, Users, Clock, Filter,
   Camera, Send, MessageSquare, Bell, MapPin, Globe, CheckCircle2, Zap, Bookmark,
   Sliders, Flame, Info, Trash2, Mountain, Music, Coffee, Palette, ShoppingBag,
+  BookOpen,
 } from 'lucide-react';
 
 import { CATALOG, INTEREST_TAXONOMY, PRICE_TIERS } from './lib/catalog';
 import { fitIdf, rank, explain, legacyScore } from './lib/recommender';
+import { tagsFromQuery } from './lib/chatMatch';
 
 /* ================================================================== *
  * Presentation helpers
@@ -53,6 +55,8 @@ const VISUAL = {
   'Vintage Shopping': { grad: 'from-fuchsia-800 via-pink-900 to-slate-900',   Icon: ShoppingBag },
   'Photography':      { grad: 'from-rose-800 via-pink-900 to-slate-900',      Icon: Camera },
   'Budget Eats':      { grad: 'from-lime-800 via-emerald-900 to-slate-900',   Icon: Coffee },
+  'Music & Concerts': { grad: 'from-violet-800 via-purple-900 to-slate-900',  Icon: Music },
+  'Learning':         { grad: 'from-sky-800 via-indigo-900 to-slate-900',     Icon: BookOpen },
 };
 const visualFor = (item) =>
   VISUAL[(item.tags || []).find((t) => VISUAL[t])] ?? { grad: 'from-slate-700 to-slate-900', Icon: MapPin };
@@ -65,9 +69,6 @@ function Thumb({ item, className = 'h-40' }) {
   return (
     <div className={`relative ${className} w-full bg-gradient-to-br ${grad} flex items-center justify-center overflow-hidden`}>
       <Icon className="w-20 h-20 text-white/15" aria-hidden="true" />
-      <span className="absolute bottom-1 right-2 text-[8px] font-bold uppercase tracking-widest text-white/35">
-        placeholder
-      </span>
     </div>
   );
 }
@@ -84,9 +85,9 @@ function Provenance({ children }) {
 
 /** Maps an item onto the shape the itinerary cards render. */
 const vibeOf = (item) =>
-  item.tags.includes('Hidden Nightlife') ? 'nightlife'
+  item.tags.includes('Hidden Nightlife') || item.tags.includes('Music & Concerts') ? 'nightlife'
   : item.tags.includes('Cozy Cafes') || item.tags.includes('Budget Eats') ? 'food'
-  : item.tags.includes('Art & Culture') ? 'culture'
+  : item.tags.includes('Art & Culture') || item.tags.includes('Learning') ? 'culture'
   : 'nature';
 
 const toStop = (item, time, addedByUser = false) => ({
@@ -209,6 +210,9 @@ function RecommendationsTab({ interests, toggleInterest, showLegacy, setShowLega
         </div>
         <p className="text-xs text-slate-300 font-medium leading-relaxed">
           Toggle interests — every score and explanation below is recomputed from the tag vectors.
+        </p>
+        <p className="text-[11px] text-cyan-200/90 font-medium leading-snug">
+          Ranked from your interest tags. AI Chat can also pick tags from what you type.
         </p>
 
         <div className="space-y-1.5 pt-1">
@@ -340,8 +344,7 @@ function RecommendationsTab({ interests, toggleInterest, showLegacy, setShowLega
                 <p className="text-[11px] text-slate-200 font-semibold leading-snug">{item.activitySuggestion}</p>
 
                 <Provenance>
-                  Sentiment {pct(item.sentimentScore)}% and crowd {item.crowdPercent}% are <b>placeholders</b>,
-                  not model output.
+                  Sentiment and crowd figures are demo data, not a model.
                 </Provenance>
 
                 <div className="flex justify-between items-center text-[10px] pt-1">
@@ -368,9 +371,17 @@ function RecommendationsTab({ interests, toggleInterest, showLegacy, setShowLega
 
 const VIBES = ['All', 'Culture', 'Nightlife', 'Food', 'Nature'];
 const MODES = [['classic', 'Classic'], ['hiddenGems', 'Hidden Gems'], ['crowdOptimized', 'Low Crowd']];
+const TIME_SLOTS = ['09:00', '12:00', '15:00', '18:00', '21:00', 'Flexible'];
 
-function ItineraryTab({ itinerary, version, setVersion, vibe, setVibe, onRemove }) {
-  const stops = itinerary[version];
+const startMinutes = (time) => {
+  const m = String(time).match(/(\d{1,2}):(\d{2})/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 24 * 60;
+};
+
+function ItineraryTab({ itinerary, version, setVersion, vibe, setVibe, onRemove, onSetTime }) {
+  const stops = [...itinerary[version]].sort(
+    (a, b) => startMinutes(a.time) - startMinutes(b.time) || a.id - b.id,
+  );
   const visible = stops.filter((s) => vibe === 'all' || s.vibe === vibe);
 
   return (
@@ -431,8 +442,8 @@ function ItineraryTab({ itinerary, version, setVersion, vibe, setVibe, onRemove 
             </button>
           </div>
         ) : (
-          visible.map((stop, i) => (
-            <div key={`${stop.id}-${i}`} className="bg-slate-900/90 rounded-3xl overflow-hidden border border-fuchsia-500/25 shadow-xl">
+          visible.map((stop) => (
+            <div key={stop.id} className="bg-slate-900/90 rounded-3xl overflow-hidden border border-fuchsia-500/25 shadow-xl">
               <div className="relative">
                 <Thumb item={stop} className="h-32" />
                 <div className="absolute top-3 left-3 bg-slate-950/90 backdrop-blur-md text-cyan-300 text-[10px] font-extrabold px-3 py-1 rounded-full flex items-center gap-1 border border-cyan-400/30 shadow-lg">
@@ -471,12 +482,21 @@ function ItineraryTab({ itinerary, version, setVersion, vibe, setVibe, onRemove 
                   </span>
                 </div>
 
-                <div className="flex justify-end">
-                  <button onClick={() => onRemove(version, stops.indexOf(stop))}
-                    className="text-[10px] font-bold text-slate-400 hover:text-rose-300 flex items-center gap-1 transition">
-                    <Trash2 className="w-3 h-3" aria-hidden="true" /> Remove
-                  </button>
-                </div>
+                <label className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-300">
+                  Time
+                  <select value={stop.time}
+                    onChange={(e) => onSetTime(version, stop.id, e.target.value)}
+                    className="bg-slate-950 border border-slate-700 text-white rounded-xl px-2 py-1 font-semibold">
+                    {(TIME_SLOTS.includes(stop.time) ? TIME_SLOTS : [stop.time, ...TIME_SLOTS]).map((slot) => (
+                      <option key={slot} value={slot}>{slot}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <button onClick={() => onRemove(version, stop.id)}
+                  className="w-full bg-rose-500/15 text-rose-300 border border-rose-500/40 text-[10px] font-bold py-2 rounded-xl flex items-center justify-center gap-1">
+                  <Trash2 className="w-3 h-3" aria-hidden="true" /> Remove
+                </button>
               </div>
             </div>
           ))
@@ -638,7 +658,7 @@ function AddSpotTab({ gems, onSubmit }) {
  * TAB — Profile
  * ================================================================== */
 
-function ProfileTab({ interests, settings, toggleSetting, gems, saved, onGo }) {
+function ProfileTab({ interests, settings, toggleSetting, gems, saved, onGo, onUnsave }) {
   const rows = [
     ['notifications', 'Push Notifications', Bell, 'text-cyan-400'],
     ['crowdAlerts', 'Crowd Alerts', Users, 'text-pink-400'],
@@ -659,6 +679,28 @@ function ProfileTab({ interests, settings, toggleSetting, gems, saved, onGo }) {
             {gems.length} gems submitted · {saved.length} saved
           </p>
         </div>
+      </div>
+
+      <div className="bg-slate-900/90 p-4 rounded-3xl border border-slate-800 space-y-2 shadow-xl">
+        <h3 className="text-xs font-black text-cyan-300 uppercase tracking-widest">Saved places</h3>
+        {saved.length === 0 ? (
+          <p className="text-[11px] text-slate-500 font-medium">
+            Nothing saved yet. Bookmark a place in For You.
+          </p>
+        ) : (
+          saved.map((id) => {
+            const item = byId(id);
+            if (!item) return null;
+            return (
+              <div key={id} className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-2xl px-3 py-2">
+                <span className="text-[11px] font-bold text-white">{item.title}</span>
+                <button onClick={() => onUnsave(id)} className="text-[10px] font-bold text-rose-300">
+                  Unsave
+                </button>
+              </div>
+            );
+          })
+        )}
       </div>
 
       <div className="bg-slate-900/90 p-4 rounded-3xl border border-indigo-500/30 space-y-2.5 shadow-xl">
@@ -733,7 +775,7 @@ const initialItinerary = () => ({
 });
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('chat');
+  const [activeTab, setActiveTab] = useState('recommendations');
   const [selectedVersion, setSelectedVersion] = useState('hiddenGems');
   const [selectedVibe, setSelectedVibe] = useState('all');
   const [showLegacy, setShowLegacy] = useState(false);
@@ -797,9 +839,16 @@ export default function App() {
     triggerToast(`Added to ${selectedVersion}`);
   };
 
-  const removeFromItinerary = (version, index) => {
-    setItinerary((prev) => ({ ...prev, [version]: prev[version].filter((_, i) => i !== index) }));
+  const removeFromItinerary = (version, id) => {
+    setItinerary((prev) => ({ ...prev, [version]: prev[version].filter((s) => s.id !== id) }));
     triggerToast('Removed');
+  };
+
+  const setStopTime = (version, id, time) => {
+    setItinerary((prev) => ({
+      ...prev,
+      [version]: prev[version].map((s) => (s.id === id ? { ...s, time } : s)),
+    }));
   };
 
   const addGem = ({ name, tags }) => {
@@ -817,14 +866,18 @@ export default function App() {
     setIsGenerating(true);
 
     setTimeout(() => {
+      const inferred = tagsFromQuery(query);
+      const profile = inferred.length ? inferred : userInterests;
       const model = fitIdf(CATALOG);
-      const top = rank(CATALOG, userInterests, model)[0];
+      const top = rank(CATALOG, profile, model)[0];
+      const score = top.displayScore === null ? 'top rating' : `${top.displayScore}%`;
+      const text = inferred.length
+        ? `Simulated response. From that sentence I read ${inferred.join(', ')}. Closest place: "${top.item.title}" at ${score}. That number comes from the real scoring model, not from a language model.`
+        : `Simulated response. That sentence did not match a known interest, so this used your For You tags. Top match: "${top.item.title}" at ${score}.`;
       setIsGenerating(false);
       setChatMessages((prev) => [...prev, {
         id: Date.now() + 1, sender: 'ai', hasAction: true, timestamp: stamp(),
-        text: `Simulated response. Your top match right now is "${top.item.title}" at ${
-          top.displayScore === null ? 'top rating' : `${top.displayScore}%`
-        }. That number comes from the real scoring model, not from this message.`,
+        text,
       }]);
     }, 900);
   };
@@ -861,7 +914,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 space-y-4 pb-24 no-scrollbar">
+        <main className="flex-1 overflow-y-auto p-4 space-y-4 pb-28 no-scrollbar">
           {activeTab === 'chat' && (
             <ChatTab messages={chatMessages} generating={isGenerating} input={chatInput}
               setInput={setChatInput} onSend={handleSendMessage} onGo={setActiveTab} />
@@ -873,13 +926,13 @@ export default function App() {
           )}
           {activeTab === 'itinerary' && (
             <ItineraryTab itinerary={itinerary} version={selectedVersion} setVersion={setSelectedVersion}
-              vibe={selectedVibe} setVibe={setSelectedVibe} onRemove={removeFromItinerary} />
+              vibe={selectedVibe} setVibe={setSelectedVibe} onRemove={removeFromItinerary} onSetTime={setStopTime} />
           )}
           {activeTab === 'forecast' && <ForecastTab />}
           {activeTab === 'addSpot' && <AddSpotTab gems={gems} onSubmit={addGem} />}
           {activeTab === 'profile' && (
             <ProfileTab interests={userInterests} settings={settings} toggleSetting={toggleSetting}
-              gems={gems} saved={savedSpots} onGo={setActiveTab} />
+              gems={gems} saved={savedSpots} onGo={setActiveTab} onUnsave={toggleSaveSpot} />
           )}
         </main>
 
